@@ -1,0 +1,105 @@
+<!DOCTYPE html>
+<html lang="kk" data-theme="light">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Progress — Күн сайын бір қадам</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <!-- Auth & Onboarding Root (Кіру / Тіркелу / Қай бағыт маңызды?) -->
+  <div id="authRoot" class="auth-root hidden"></div>
+
+  <!-- Authenticated App Shell -->
+  <div id="appShell" class="app-shell hidden">
+    <!-- Sidebar (Desktop) -->
+    <aside class="sidebar" aria-label="Негізгі навигация">
+      <div class="brand" data-route="today" role="button" tabindex="0">
+        <div class="brand-logo">↗ Progress</div>
+        <div class="brand-sub" id="brandTagline">Күн сайын бір қадам</div>
+      </div>
+
+      <nav class="nav-list" id="desktopNav"></nav>
+
+      <div class="sidebar-footer">
+        <button type="button" class="sidebar-user" id="sidebarUserBtn" data-route="profile">
+          <div class="avatar avatar-sm" id="sidebarAvatar">А</div>
+          <div class="sidebar-user-info">
+            <div class="sidebar-user-name" id="sidebarUserName">Айдана</div>
+            <div class="sidebar-user-title hidden" id="sidebarUserTitle"></div>
+            <div class="sidebar-user-lvl" id="sidebarUserLvl">Деңгей 1 · 0 XP</div>
+          </div>
+          <span class="coins-pill" id="sidebarCoinsPill">0 🪙</span>
+        </button>
+
+        <div class="sidebar-controls-row">
+          <div class="theme-switch" role="group" aria-label="Тақырыпты ауыстыру">
+            <button type="button" class="theme-btn" data-theme-set="light" id="themeLightBtn">☀ Жарық</button>
+            <button type="button" class="theme-btn" data-theme-set="dark" id="themeDarkBtn">☾ Қараңғы</button>
+          </div>
+          <button type="button" class="lang-btn" id="sidebarLangBtn" title="Тіл / Язык">ҚАЗ</button>
+        </div>
+      </div>
+    </aside>
+
+    <!-- Main Workspace -->
+    <div class="main-wrap">
+      <header class="topbar">
+        <div class="topbar-left">
+          <div class="mobile-brand" data-route="today">↗ Progress</div>
+          <div>
+            <div class="greeting-row">
+              <span class="greeting" id="greetingText">Сәлем!</span>
+              <span class="date-label" id="dateText"></span>
+            </div>
+            <h1 class="page-title" id="pageTitle">Бүгінгі жоспар</h1>
+          </div>
+        </div>
+
+        <div class="topbar-right">
+          <!-- Running Focus Session Mini Pill -->
+          <button type="button" class="focus-mini-pill hidden" id="focusMiniPill" data-route="focusSession">
+            <span class="pulse-dot"></span>
+            <span id="focusMiniTime">20:00</span>
+          </button>
+
+          <!-- Compact Energy Level Selector -->
+          <div class="energy-selector" id="energySelector" role="group" aria-label="Бүгінгі энергия деңгейі">
+            <span class="energy-label" id="energyLabel">⚡ Энергия</span>
+            <button type="button" class="energy-seg" data-energy="low">
+              <span class="bars b1"><i></i><i></i><i></i></span> <span id="enLowTxt">Төмен</span>
+            </button>
+            <button type="button" class="energy-seg" data-energy="medium">
+              <span class="bars b2"><i></i><i></i><i></i></span> <span id="enMedTxt">Орташа</span>
+            </button>
+            <button type="button" class="energy-seg" data-energy="high">
+              <span class="bars b3"><i></i><i></i><i></i></span> <span id="enHighTxt">Жоғары</span>
+            </button>
+          </div>
+
+          <button type="button" class="theme-mobile-btn" id="mobileThemeBtn" aria-label="Тақырып">☾</button>
+          <button type="button" class="avatar avatar-btn" id="topAvatarBtn" data-route="profile" aria-label="Профиль">А</button>
+        </div>
+      </header>
+
+      <main class="workspace" id="workspace"></main>
+    </div>
+
+    <!-- Mobile Bottom Nav -->
+    <nav class="bottom-nav" id="mobileNav" aria-label="Мобильді навигация"></nav>
+  </div>
+
+  <!-- Modal / Drawer / Toast Root -->
+  <div class="overlay hidden" id="overlay"></div>
+  <div class="modal hidden" id="modal" role="dialog" aria-modal="true"></div>
+  <aside class="drawer hidden" id="drawer" role="dialog" aria-modal="true"></aside>
+  <div class="toast-stack" id="toastStack" aria-live="polite"></div>
+
+  <script src="i18n.js"></script>
+  <script src="gamification.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
