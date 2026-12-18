@@ -969,10 +969,14 @@
     `;
   }
 
+  function hasQuickDraft(raw = '') {
+    return Boolean(String(raw || '').trim() || qaDraft.category || qaDraft.energy || qaDraft.priority || qaDraft.bucket);
+  }
+
   function renderSmartQuickAdd() {
     const ui = L().ui;
     return `
-      <div class="quick-wrap">
+      <div class="quick-wrap ${hasQuickDraft('') ? 'has-draft' : ''}" id="quickWrap">
         <form class="quick-add" id="quickAddForm">
           <input type="text" id="quickAddInput" placeholder="${esc(ui.quickPh)}" autocomplete="off" />
           <button type="button" class="quick-detail-btn" id="openTaskModalBtn" title="${esc(ui.detailFormTip || ui.addTask)}" aria-label="${esc(ui.detailFormTip || ui.addTask)}">⚙</button>
@@ -1969,12 +1973,21 @@
       }
     }
     document.documentElement.setAttribute('data-theme', resolvedTheme);
+    document.documentElement.style.colorScheme = isLight ? 'light' : 'dark';
     document.documentElement.setAttribute('lang', prefs.lang);
     const dict = L();
     const tl = document.getElementById('themeLightBtn');
     const td = document.getElementById('themeDarkBtn');
-    if (tl) { tl.textContent = dict.light; tl.classList.toggle('active', isLight); }
-    if (td) { td.textContent = dict.dark; td.classList.toggle('active', !isLight); }
+    if (tl) {
+      tl.textContent = dict.light;
+      tl.classList.toggle('active', isLight);
+      tl.setAttribute('aria-pressed', String(isLight));
+    }
+    if (td) {
+      td.textContent = dict.dark;
+      td.classList.toggle('active', !isLight);
+      td.setAttribute('aria-pressed', String(!isLight));
+    }
     const mb = document.getElementById('mobileThemeBtn');
     if (mb) mb.textContent = !isLight ? '☀' : '☾';
     const lb = document.getElementById('sidebarLangBtn');
@@ -2476,8 +2489,9 @@
 
   function updateQuickChipsPreview(raw) {
     const bar = document.getElementById('quickChipsBar');
-    if (!bar) return;
-    bar.innerHTML = renderQuickChipsInner(raw);
+    if (bar) bar.innerHTML = renderQuickChipsInner(raw);
+    const wrap = document.getElementById('quickWrap');
+    if (wrap) wrap.classList.toggle('has-draft', hasQuickDraft(raw));
   }
 
   function rebalanceDay() {

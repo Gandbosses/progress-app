@@ -509,7 +509,11 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 }
 .quick-detail-btn:hover { border-color: var(--brand2); color: var(--ink); background: var(--brandSoft); }
 .quick-chips-bar {
-  display: flex; align-items: center; gap: 5px; flex-wrap: wrap; min-height: 24px; padding: 2px 2px 0;
+  display: none; align-items: center; gap: 5px; flex-wrap: wrap; min-height: 24px; padding: 2px 2px 0;
+}
+.quick-wrap:focus-within .quick-chips-bar,
+.quick-wrap.has-draft .quick-chips-bar {
+  display: flex;
 }
 .qa-pill {
   display: inline-flex; align-items: center; gap: 4px;
