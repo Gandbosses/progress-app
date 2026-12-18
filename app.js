@@ -141,6 +141,41 @@
     return dict[catKey] || catKey;
   }
 
+  function formatFreezes(count) {
+    const n = Math.max(0, Number(count) || 0);
+    if (prefs.lang !== 'ru') return `${n} мұздату қолжетімді`;
+    const m10 = n % 10;
+    const m100 = n % 100;
+    if (m10 === 1 && m100 !== 11) return `${n} заморозка доступна`;
+    if (m10 >= 2 && m10 <= 4 && (m100 < 12 || m100 > 14)) return `${n} заморозки доступны`;
+    return `${n} заморозок доступно`;
+  }
+
+  function formatTasksWord(count) {
+    const n = Math.max(0, Number(count) || 0);
+    if (prefs.lang !== 'ru') return 'тапсырма';
+    const m10 = n % 10;
+    const m100 = n % 100;
+    if (m10 === 1 && m100 !== 11) return 'задача';
+    if (m10 >= 2 && m10 <= 4 && (m100 < 12 || m100 > 14)) return 'задачи';
+    return 'задач';
+  }
+
+  function timeToMinutes(hhmm) {
+    const m = /^(\d{1,2}):(\d{2})$/.exec(String(hhmm || '').trim());
+    if (!m) return 720;
+    const h = Math.min(23, Math.max(0, parseInt(m[1], 10)));
+    const mins = Math.min(59, Math.max(0, parseInt(m[2], 10)));
+    return h * 60 + mins;
+  }
+
+  function minutesToTime(totalMins) {
+    const clamped = Math.min(1439, Math.max(0, Math.round(totalMins)));
+    const h = String(Math.floor(clamped / 60)).padStart(2, '0');
+    const m = String(clamped % 60).padStart(2, '0');
+    return `${h}:${m}`;
+  }
+
   function toast(msg) {
     const stack = document.getElementById('toastStack');
     if (!stack) return;
@@ -802,6 +837,138 @@
     `;
   }
 
+  let qaDraft = { category: null, energy: null, priority: false, bucket: null };
+
+  function buildDailyTimeline(u) {
+    const dict = L();
+    const ui = dict.ui;
+    const isRu = prefs.lang === 'ru';
+    const todayTasks = u.tasks.filter(isTodayTask);
+
+    const taskItems = todayTasks.map((t) => {
+      const startStr = /^\d{2}:\d{2}$/.test(String(t.time || '')) ? t.time : '12:00';
+      const startMin = timeToMinutes(startStr);
+      const dur = Math.max(5, Math.min(240, Number(t.duration) || 30));
+      const endMin = Math.min(1439, startMin + dur);
+      const endStr = minutesToTime(endMin);
+      const status = t.done ? 'done' : (t.overdue ? 'overdue' : (t.aiMovedFrom ? 'moved' : 'default'));
+
+      let meta = `${catLabel(t.category)} · ${dict[t.energy] || dict.medium} · ${dur} ${ui.minUnit}`;
+      if (t.done) {
+        meta = isRu ? `Выполнено ✓ · ${dur} мин` : `Орындалды ✓ · ${dur} мин`;
+      } else if (t.overdue) {
+        meta = isRu ? `Просрочено · ${dur} мин` : `Кешікті · ${dur} мин`;
+      } else if (t.aiMovedFrom) {
+        meta = isRu
+          ? `Перенесено с ${t.aiMovedFrom} · ${dur} мин`
+          : `${t.aiMovedFrom}-дан ЖИ ауыстырды · ${dur} мин`;
+      }
+
+      return {
+        type: 'task',
+        taskId: t.id,
+        start: startStr,
+        end: endStr,
+        startMin,
+        endMin,
+        dur,
+        title: t.title,
+        meta,
+        status,
+        done: Boolean(t.done),
+      };
+    });
+
+    const candidates = todayTasks.length === 0
+      ? [['09:30', 45], ['14:00', 45], ['18:30', 30]]
+      : [['09:30', 45], ['12:30', 45], ['15:30', 45], ['17:30', 45], ['19:45', 30], ['21:30', 30]];
+    const maxFree = todayTasks.length === 0 ? 3 : 2;
+    const freeItems = [];
+
+    for (const [candStart, candDur] of candidates) {
+      if (freeItems.length >= maxFree) break;
+      const sMin = timeToMinutes(candStart);
+      const eMin = Math.min(1439, sMin + candDur);
+      const overlaps = taskItems.some((it) => !(eMin <= it.startMin || sMin >= it.endMin));
+      if (!overlaps) {
+        freeItems.push({
+          type: 'free',
+          start: candStart,
+          end: minutesToTime(eMin),
+          startMin: sMin,
+          endMin: eMin,
+          dur: candDur,
+          title: `${ui.freeSlotTitle} · ${candDur} ${ui.minUnit}`,
+          meta: ui.freeSlotMeta,
+          status: 'free',
+        });
+      }
+    }
+
+    if (!freeItems.length && taskItems.length) {
+      const lastEnd = Math.max(...taskItems.map((it) => it.endMin));
+      const nextStart = Math.min(1380, Math.ceil((lastEnd + 15) / 15) * 15);
+      const dur = 30;
+      freeItems.push({
+        type: 'free',
+        start: minutesToTime(nextStart),
+        end: minutesToTime(nextStart + dur),
+        startMin: nextStart,
+        endMin: nextStart + dur,
+        dur,
+        title: `${ui.freeSlotTitle} · ${dur} ${ui.minUnit}`,
+        meta: ui.freeSlotMeta,
+        status: 'free',
+      });
+    }
+
+    return [...taskItems, ...freeItems].sort((a, b) => (
+      a.startMin - b.startMin || (a.type === 'task' ? -1 : 1)
+    ));
+  }
+
+  function renderQuickChipsInner(raw = '') {
+    const dict = L();
+    const ui = dict.ui;
+    const u = currentUser();
+    const defBucket = u?.route === 'tasks' ? 'backlog' : 'today';
+    const hasText = Boolean(String(raw || '').trim());
+    const parsed = hasText ? parseSmartTask(raw, defBucket) : null;
+
+    const activeCat = parsed?.explicitCat ? parsed.category : qaDraft.category;
+    const activeEnergy = parsed?.explicitEnergy ? parsed.energy : qaDraft.energy;
+    const activePrio = Boolean(parsed?.explicitPrio || qaDraft.priority);
+    const activeTomorrow = parsed?.explicitBucket ? parsed.bucket === 'tomorrow' : qaDraft.bucket === 'tomorrow';
+
+    const cats = [
+      ['study', ui.qaCatStudy],
+      ['health', ui.qaCatHealth],
+      ['growth', ui.qaCatGrowth],
+      ['mind', ui.qaCatMind],
+    ];
+    const energies = [
+      ['low', dict.low],
+      ['medium', dict.medium],
+      ['high', dict.high],
+    ];
+
+    const extraChips = [];
+    if (parsed?.explicitTime) extraChips.push(`<span class="q-chip">◷ ${esc(parsed.time)}</span>`);
+    if (parsed?.explicitDur) extraChips.push(`<span class="q-chip">⏱ ${parsed.duration} ${esc(ui.minUnit)}</span>`);
+
+    return `
+      ${cats.map(([k, lbl]) => `
+        <button type="button" class="qa-pill ${activeCat === k ? 'active' : ''}" data-qa-cat="${k}">${esc(lbl)}</button>
+      `).join('')}
+      ${energies.map(([k, lbl]) => `
+        <button type="button" class="qa-pill ${activeEnergy === k ? 'active' : ''}" data-qa-energy="${k}">⚡ ${esc(lbl)}</button>
+      `).join('')}
+      <button type="button" class="qa-pill prio ${activePrio ? 'active' : ''}" data-qa-prio>${esc(ui.qaPrio)}</button>
+      <button type="button" class="qa-pill ${activeTomorrow ? 'active' : ''}" data-qa-tomorrow>${esc(ui.qaTomorrow)}</button>
+      ${extraChips.join('')}
+    `;
+  }
+
   function renderSmartQuickAdd() {
     const ui = L().ui;
     return `
@@ -812,7 +979,7 @@
           <button type="submit" class="btn btn-primary btn-sm">${esc(ui.quickBtn)}</button>
         </form>
         <div class="quick-chips-bar" id="quickChipsBar">
-          <span class="q-hint">${esc(ui.syntaxHint)}</span>
+          ${renderQuickChipsInner('')}
         </div>
       </div>
     `;
@@ -859,9 +1026,31 @@
     `;
   }
 
+  function renderZeroTasksEmptyState(isBacklog = false) {
+    const ui = L().ui;
+    const title = isBacklog ? ui.noTasksBacklogTitle : ui.noTasksTitle;
+    const sub = isBacklog ? ui.noTasksBacklogSub : ui.noTasksSub;
+    return `
+      <div class="empty-state">
+        <div class="empty-icon">☀</div>
+        <div style="font-size:16px;font-weight:700">${esc(title)}</div>
+        <div style="font-size:13px;color:var(--muted);max-width:390px">${esc(sub)}</div>
+        <div class="empty-templates">
+          <button type="button" class="chip tpl-chip" data-add-template="study">${esc(ui.tplStudy)}</button>
+          <button type="button" class="chip tpl-chip" data-add-template="health">${esc(ui.tplHealth)}</button>
+          <button type="button" class="chip tpl-chip" data-add-template="focus">${esc(ui.tplFocus)}</button>
+        </div>
+        <button type="button" class="btn btn-primary btn-sm" data-open-new-task>${esc(ui.addTask)}</button>
+      </div>
+    `;
+  }
+
   function renderTodayTasksResults(u) {
     const ui = L().ui;
     const pool = u.tasks.filter(isTodayTask);
+    if (!pool.length) {
+      return renderZeroTasksEmptyState(false);
+    }
     const list = filterAndSearchTasks(pool, u);
     if (!list.length) {
       return `
@@ -869,7 +1058,7 @@
           <div class="empty-icon">✦</div>
           <div style="font-size:16px;font-weight:600">${esc(ui.emptyTitle)}</div>
           <div style="font-size:13px;color:var(--muted);max-width:360px">${esc(ui.emptySub)}</div>
-          <button type="button" class="btn btn-primary" data-reset-filters>${esc(ui.showAll)}</button>
+          <button type="button" class="btn btn-primary btn-sm" data-reset-filters>${esc(ui.showAll)} (${pool.length})</button>
         </div>
       `;
     }
@@ -878,6 +1067,9 @@
 
   function renderBacklogGroupedResults(u) {
     const ui = L().ui;
+    if (!u.tasks.length) {
+      return renderZeroTasksEmptyState(true);
+    }
     const list = filterAndSearchTasks(u.tasks, u);
     if (!list.length) {
       return `
@@ -885,7 +1077,7 @@
           <div class="empty-icon">✦</div>
           <div style="font-size:16px;font-weight:600">${esc(ui.emptyTitle)}</div>
           <div style="font-size:13px;color:var(--muted);max-width:360px">${esc(ui.emptySub)}</div>
-          <button type="button" class="btn btn-primary" data-reset-filters>${esc(ui.showAll)}</button>
+          <button type="button" class="btn btn-primary btn-sm" data-reset-filters>${esc(ui.showAll)} (${u.tasks.length})</button>
         </div>
       `;
     }
@@ -939,9 +1131,9 @@
             <div class="summary-head">
               <div>
                 <div class="card-title">${esc(ui.daySummary)}</div>
-                <div style="font-size:12px;color:var(--muted)">${esc(ui.completionRate)}: ${pct}% · ${doneCnt} / ${todayPool.length} ${esc(ui.tasksWord)}</div>
+                <div style="font-size:12px;color:var(--muted)">${esc(ui.completionRate)}: ${pct}% · ${doneCnt} / ${todayPool.length} ${esc(formatTasksWord(todayPool.length))}</div>
               </div>
-              <button type="button" class="btn btn-ghost btn-sm" id="toggleSummaryBtn">${u.summaryOpen ? ui.hide : ui.expand}</button>
+              <button type="button" class="btn btn-ghost btn-sm summary-toggle-btn" id="toggleSummaryBtn">${u.summaryOpen ? ui.hide : ui.expand}</button>
             </div>
             ${u.summaryOpen ? `
               <form class="summary-form" id="summaryForm">
@@ -953,18 +1145,18 @@
         </div>
 
         <div class="col-stack">
-          <!-- Timeline & AI Rebalance -->
+          <!-- Timeline & AI Rebalance (live-synced with Today tasks) -->
           <section class="card">
             <div class="card-head">
               <h2 class="card-title">${esc(ui.timeline)}</h2>
               <button type="button" class="btn btn-ai btn-sm" id="rebalanceBtn">${esc(ui.rebalance)}</button>
             </div>
-            ${u.timeline.map((s) => `
+            ${buildDailyTimeline(u).map((s) => `
               <div class="slot-row">
                 <div class="slot-time"><strong>${esc(s.start)}</strong><span>${esc(s.end)}</span></div>
-                <button type="button" class="slot-block ${s.status}" data-edit-slot="${s.id}">
+                <button type="button" class="slot-block ${s.status}" ${s.type === 'free' ? `data-add-slot="${esc(s.start)}" data-slot-dur="${s.dur}"` : `data-open-task="${esc(s.taskId)}"`}>
                   <div class="slot-top">
-                    <span>${s.status === 'free' ? '+ ' : ''}${esc(s.title)}</span>
+                    <span>${s.type === 'free' ? '+ ' : (s.done ? '✓ ' : '')}${esc(s.title)}</span>
                     ${s.status === 'moved' ? '<span class="ai-pill">✦ AI</span>' : ''}
                   </div>
                   <div class="slot-meta">${esc(s.meta)}</div>
@@ -978,7 +1170,7 @@
               <div class="card-head">
                 <div style="cursor:pointer" data-open-habit="${habit.id}">
                   <div class="card-title">${esc(habit.title)}</div>
-                  <div style="font-size:12px;color:var(--muted)">${habit.freezesLeft} ${esc(ui.freezesLeft)}</div>
+                  <div style="font-size:12px;color:var(--muted)">${esc(formatFreezes(habit.freezesLeft))}</div>
                 </div>
                 <button type="button" class="btn btn-soft btn-sm" data-freeze-habit="${habit.id}">❄ ${habit.streak} ${esc(ui.daysUnit)}</button>
               </div>
@@ -1185,7 +1377,7 @@
               <div class="card-head">
                 <div style="cursor:pointer" data-open-habit="${h.id}">
                   <div class="card-title">${esc(h.title)} ✎</div>
-                  <div style="font-size:12px;color:var(--muted)">${esc(catLabel(h.category))} · ${h.freezesLeft} ${esc(ui.freezesLeft)}</div>
+                  <div style="font-size:12px;color:var(--muted)">${esc(catLabel(h.category))} · ${esc(formatFreezes(h.freezesLeft))}</div>
                 </div>
                 <span class="tag ${h.frozenToday ? 'tag-match' : 'tag-warn'}">${h.frozenToday ? ui.frozenBadge : `🔥 ${h.streak} ${ui.daysUnit}`}</span>
               </div>
@@ -1571,7 +1763,7 @@
           <div>
             <label class="field-label" for="boostHabitSelect">${isRu ? 'Выберите привычку для пополнения запаса:' : 'Қорды толықтыратын әдетті таңдаңыз:'}</label>
             <select class="input" id="boostHabitSelect">
-              ${u.habits.map((h) => `<option value="${h.id}">${esc(h.title)} (${h.freezesLeft} ❄️)</option>`).join('')}
+              ${u.habits.map((h) => `<option value="${h.id}">${esc(h.title)} (${esc(formatFreezes(h.freezesLeft))})</option>`).join('')}
             </select>
           </div>
 
@@ -1591,7 +1783,7 @@
                   <div style="font-size:13.5px;font-weight:600">${esc(h.title)}</div>
                   <div style="font-size:12px;color:var(--muted)">🔥 ${h.streak} ${L().ui.daysUnit}</div>
                 </div>
-                <span class="tag tag-match">❄️ ${h.freezesLeft}</span>
+                <span class="tag tag-match">❄️ ${esc(formatFreezes(h.freezesLeft))}</span>
               </div>
             `).join('')}
           </div>
@@ -1950,11 +2142,18 @@
     `);
   }
 
-  function openTaskModal(taskId = null) {
+  function openTaskModal(taskId = null, defaults = {}) {
     const u = currentUser();
     const dict = L();
     const ui = dict.ui;
     const t = taskId ? u.tasks.find((x) => x.id === taskId) : null;
+    const initTitle = t ? t.title : (defaults.title || '');
+    const initEnergy = t ? t.energy : (defaults.energy || u?.energy || 'medium');
+    const initCat = t ? t.category : (defaults.category || 'study');
+    const initBucket = t ? (t.bucket || 'today') : (defaults.bucket || (u?.route === 'tasks' ? 'backlog' : 'today'));
+    const initTime = t ? (t.time || '15:00') : (defaults.time || '15:00');
+    const initDur = t ? (t.duration || 30) : (defaults.duration || 30);
+    const initPrio = t ? Boolean(t.priority) : (defaults.priority !== undefined ? Boolean(defaults.priority) : false);
     showModal(`
       <div class="card-head">
         <h2 class="card-title">${t ? esc(ui.edit) : esc(ui.addTask)}</h2>
@@ -1963,22 +2162,22 @@
       <form id="taskForm" data-task-id="${t ? t.id : ''}" class="col-stack">
         <div>
           <label class="field-label">${prefs.lang === 'ru' ? 'Название задачи' : 'Тапсырма атауы'}</label>
-          <input class="input" id="tTitle" value="${esc(t ? t.title : '')}" placeholder="${prefs.lang === 'ru' ? 'Например: Повторить модуль B1' : 'Мысалы: B1 модулін қайталау'}" />
+          <input class="input" id="tTitle" value="${esc(initTitle)}" placeholder="${prefs.lang === 'ru' ? 'Например: Повторить модуль B1' : 'Мысалы: B1 модулін қайталау'}" />
           <div class="field-err hidden" id="tErr">${prefs.lang === 'ru' ? 'Введите название задачи' : 'Тапсырма атауын енгізіңіз'}</div>
         </div>
         <div class="grid-2">
           <div>
             <label class="field-label">${esc(dict.energy)}</label>
             <select class="input" id="tEnergy">
-              <option value="low" ${t?.energy === 'low' ? 'selected' : ''}>${esc(dict.low)}</option>
-              <option value="medium" ${!t || t?.energy === 'medium' ? 'selected' : ''}>${esc(dict.medium)}</option>
-              <option value="high" ${t?.energy === 'high' ? 'selected' : ''}>${esc(dict.high)}</option>
+              <option value="low" ${initEnergy === 'low' ? 'selected' : ''}>${esc(dict.low)}</option>
+              <option value="medium" ${initEnergy === 'medium' ? 'selected' : ''}>${esc(dict.medium)}</option>
+              <option value="high" ${initEnergy === 'high' ? 'selected' : ''}>${esc(dict.high)}</option>
             </select>
           </div>
           <div>
             <label class="field-label">${prefs.lang === 'ru' ? 'Сфера' : 'Саласы'}</label>
             <select class="input" id="tCat">
-              ${Object.entries(dict.categories).map(([k, v]) => `<option value="${k}" ${t?.category === k ? 'selected' : ''}>${esc(v)}</option>`).join('')}
+              ${Object.entries(dict.categories).map(([k, v]) => `<option value="${k}" ${initCat === k ? 'selected' : ''}>${esc(v)}</option>`).join('')}
             </select>
           </div>
         </div>
@@ -1986,18 +2185,18 @@
           <div>
             <label class="field-label">${prefs.lang === 'ru' ? 'Срок' : 'Мерзімі'}</label>
             <select class="input" id="tBucket">
-              <option value="today" ${(!t?.bucket || t?.bucket === 'today') ? 'selected' : ''}>${esc(ui.grpToday)}</option>
-              <option value="tomorrow" ${t?.bucket === 'tomorrow' ? 'selected' : ''}>${esc(ui.grpTomorrow)}</option>
-              <option value="backlog" ${t?.bucket === 'backlog' ? 'selected' : ''}>${esc(ui.grpBacklog)}</option>
+              <option value="today" ${initBucket === 'today' ? 'selected' : ''}>${esc(ui.grpToday)}</option>
+              <option value="tomorrow" ${initBucket === 'tomorrow' ? 'selected' : ''}>${esc(ui.grpTomorrow)}</option>
+              <option value="backlog" ${initBucket === 'backlog' ? 'selected' : ''}>${esc(ui.grpBacklog)}</option>
             </select>
           </div>
           <div>
             <label class="field-label">${prefs.lang === 'ru' ? 'Время' : 'Уақыты'}</label>
-            <input class="input" type="time" id="tTime" value="${esc(t?.time || '15:00')}" />
+            <input class="input" type="time" id="tTime" value="${esc(initTime)}" />
           </div>
           <div>
             <label class="field-label">${prefs.lang === 'ru' ? 'Мин' : 'Мин'}</label>
-            <input class="input" type="number" min="5" max="180" id="tDur" value="${t?.duration || 30}" />
+            <input class="input" type="number" min="5" max="180" id="tDur" value="${initDur}" />
           </div>
         </div>
         <div>
@@ -2005,7 +2204,7 @@
           <input class="input" id="tNotes" value="${esc(t?.notes || '')}" placeholder="${prefs.lang === 'ru' ? 'Детали или ссылка...' : 'Мәлімет немесе мақсат...'}" />
         </div>
         <label style="display:flex;align-items:center;gap:8px;font-size:13px;font-weight:600;cursor:pointer">
-          <input type="checkbox" id="tPrio" ${!t || t.priority ? 'checked' : ''} />
+          <input type="checkbox" id="tPrio" ${initPrio ? 'checked' : ''} />
           ${prefs.lang === 'ru' ? 'Высокий приоритет' : 'Жоғары басымдық'}
         </label>
         <div style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap">
@@ -2017,6 +2216,7 @@
         </div>
       </form>
     `);
+    setTimeout(() => document.getElementById('tTitle')?.focus(), 20);
   }
 
   function openHabitModal(habitId = null) {
@@ -2182,6 +2382,12 @@
     let category = 'study';
     let priority = false;
     let bucket = defaultBucket;
+    let explicitCat = false;
+    let explicitPrio = false;
+    let explicitEnergy = false;
+    let explicitBucket = false;
+    let explicitTime = false;
+    let explicitDur = false;
     const chips = [];
     const dict = L();
     const ui = dict.ui;
@@ -2189,6 +2395,7 @@
     // 1. Category hashtag (#учеба, #здоровье, #рост, #сознание, etc.)
     const catMatch = text.match(/(?:^|\s)#([a-zа-яёәіңғүұқөһ0-9_]+)(?=\s|$)/i);
     if (catMatch) {
+      explicitCat = true;
       const tag = catMatch[1].toLowerCase();
       if (/^(учеб|учёб|работ|курс|оқу|жұмыс|study|work)/.test(tag)) category = 'study';
       else if (/^(здоров|спорт|сон|денсау|жаттығ|health)/.test(tag)) category = 'health';
@@ -2201,6 +2408,7 @@
     // 2. Priority (! or !важно / !маңызды)
     if (/(?:^|\s)!(?:важно|маңызды)?(?=\s|$)/i.test(text) || /(?:^|\s)!+(?=[a-zа-яёәіңғүұқөһ])/i.test(text)) {
       priority = true;
+      explicitPrio = true;
       text = text.replace(/(?:^|\s)!(?:важно|маңызды)?(?=\s|$)/gi, ' ').replace(/(?:^|\s)!+/g, ' ');
       chips.push({ text: `★ ${ui.fPrio}`, prio: true });
     }
@@ -2208,14 +2416,17 @@
     // 3. Energy (^в / ^с / ^н, ^ж / ^о / ^т, or words)
     if (/(?:^|\s)(?:\^(?:в|ж|h)|жоғары|высокая|high)(?=\s|$|[.,;])/i.test(text)) {
       energy = 'high';
+      explicitEnergy = true;
       text = text.replace(/(?:^|\s)(?:\^(?:в|ж|h)|жоғары|высокая|high)(?=\s|$|[.,;])/gi, ' ');
       chips.push({ text: `⚡ ${dict.high}` });
     } else if (/(?:^|\s)(?:\^(?:н|т|l)|төмен|низкая|low)(?=\s|$|[.,;])/i.test(text)) {
       energy = 'low';
+      explicitEnergy = true;
       text = text.replace(/(?:^|\s)(?:\^(?:н|т|l)|төмен|низкая|low)(?=\s|$|[.,;])/gi, ' ');
       chips.push({ text: `⚡ ${dict.low}` });
     } else if (/(?:^|\s)(?:\^(?:с|о|m)|орташа|средняя|medium)(?=\s|$|[.,;])/i.test(text)) {
       energy = 'medium';
+      explicitEnergy = true;
       text = text.replace(/(?:^|\s)(?:\^(?:с|о|m)|орташа|средняя|medium)(?=\s|$|[.,;])/gi, ' ');
       chips.push({ text: `⚡ ${dict.medium}` });
     }
@@ -2223,14 +2434,17 @@
     // 4. Date / Bucket (завтра / сегодня / без даты / потом)
     if (/(?:^|\s)(?:завтра|ертең|tomorrow)(?=\s|$|[.,;])/i.test(text)) {
       bucket = 'tomorrow';
+      explicitBucket = true;
       text = text.replace(/(?:^|\s)(?:завтра|ертең|tomorrow)(?=\s|$|[.,;])/gi, ' ');
       chips.push({ text: ui.grpTomorrow });
     } else if (/(?:^|\s)(?:сегодня|бүгін|today)(?=\s|$|[.,;])/i.test(text)) {
       bucket = 'today';
+      explicitBucket = true;
       text = text.replace(/(?:^|\s)(?:сегодня|бүгін|today)(?=\s|$|[.,;])/gi, ' ');
       chips.push({ text: ui.grpToday });
     } else if (/(?:^|\s)(?:потом|бэклог|кейін|backlog)(?=\s|$|[.,;])/i.test(text)) {
       bucket = 'backlog';
+      explicitBucket = true;
       text = text.replace(/(?:^|\s)(?:потом|бэклог|кейін|backlog)(?=\s|$|[.,;])/gi, ' ');
       chips.push({ text: ui.grpBacklog });
     }
@@ -2239,6 +2453,7 @@
     const timeMatch = text.match(/(?:^|\s)([01]?\d|2[0-3]):([0-5]\d)(?=\s|$)/);
     if (timeMatch) {
       time = `${timeMatch[1].padStart(2, '0')}:${timeMatch[2]}`;
+      explicitTime = true;
       text = text.replace(timeMatch[0], ' ');
       chips.push({ text: `◷ ${time}` });
     }
@@ -2247,56 +2462,61 @@
     const durMatch = text.match(/(?:^|\s)(\d{1,3})\s*(?:минут|мин|min|м)(?=\s|$|[.,;])/i);
     if (durMatch) {
       duration = Math.min(180, Math.max(5, parseInt(durMatch[1], 10)));
+      explicitDur = true;
       text = text.replace(durMatch[0], ' ');
       chips.push({ text: `⏱ ${duration} ${ui.minUnit}` });
     }
 
     const title = text.replace(/\s{2,}/g, ' ').trim();
-    return { title, time, duration, energy, category, priority, bucket, chips };
+    return {
+      title, time, duration, energy, category, priority, bucket, chips,
+      explicitCat, explicitPrio, explicitEnergy, explicitBucket, explicitTime, explicitDur,
+    };
   }
 
   function updateQuickChipsPreview(raw) {
     const bar = document.getElementById('quickChipsBar');
     if (!bar) return;
-    const ui = L().ui;
-    const u = currentUser();
-    const defBucket = u?.route === 'tasks' ? 'backlog' : 'today';
-    if (!String(raw || '').trim()) {
-      bar.innerHTML = `<span class="q-hint">${esc(ui.syntaxHint)}</span>`;
-      return;
-    }
-    const parsed = parseSmartTask(raw, defBucket);
-    if (!parsed.chips.length) {
-      bar.innerHTML = `<span class="q-hint">${esc(defBucket === 'today' ? ui.grpToday : ui.grpBacklog)} · ${esc(ui.syntaxHint)}</span>`;
-      return;
-    }
-    bar.innerHTML = parsed.chips.map((c) => `<span class="q-chip ${c.prio ? 'prio' : ''}">${esc(c.text)}</span>`).join('');
+    bar.innerHTML = renderQuickChipsInner(raw);
   }
 
   function rebalanceDay() {
     const u = currentUser();
-    if (!u || u.rebalanced) return;
+    if (!u) return;
+    const overdueTasks = u.tasks.filter((t) => isTodayTask(t) && t.overdue && !t.done);
+    if (!overdueTasks.length) {
+      toast(L().ui.rebalanceEmptyMsg);
+      return;
+    }
     u.prevSnapshot = {
-      timeline: structuredClone(u.timeline),
       tasks: structuredClone(u.tasks),
     };
-    const overdueTasks = u.tasks.filter((t) => t.overdue && !t.done);
-    const next = u.timeline.filter((s) => s.status !== 'overdue');
-    let idx = 0;
-    for (const s of next) {
-      if (s.status === 'free' && overdueTasks[idx]) {
-        const t = overdueTasks[idx++];
-        s.title = t.title;
-        s.meta = prefs.lang === 'ru'
-          ? `Перенесено с ${t.time} · ${t.duration} мин`
-          : `${t.time}-дан ЖИ ауыстырды · ${t.duration} мин`;
-        s.status = 'moved';
-        s.energy = t.energy;
-        t.overdue = false;
-        t.time = s.start;
+
+    const fixedTasks = u.tasks.filter((t) => isTodayTask(t) && !t.overdue);
+    const occupied = fixedTasks.map((t) => {
+      const s = timeToMinutes(t.time || '12:00');
+      return [s, s + Math.max(15, Number(t.duration) || 30)];
+    });
+
+    const candidateStarts = ['12:30', '13:30', '15:00', '16:30', '18:00', '19:30', '20:45'].map(timeToMinutes);
+
+    for (const t of overdueTasks) {
+      const dur = Math.max(15, Number(t.duration) || 30);
+      let chosen = candidateStarts.find((sMin) => {
+        const eMin = sMin + dur;
+        return !occupied.some(([os, oe]) => !(eMin <= os || sMin >= oe));
+      });
+      if (chosen === undefined) {
+        const maxEnd = occupied.length ? Math.max(...occupied.map((x) => x[1])) : 780;
+        chosen = Math.min(1380, Math.ceil((maxEnd + 15) / 15) * 15);
       }
+      t.aiMovedFrom = t.time || '10:00';
+      t.time = minutesToTime(chosen);
+      t.overdue = false;
+      t.bucket = 'today';
+      occupied.push([chosen, chosen + dur]);
     }
-    u.timeline = next;
+
     u.rebalanced = true;
     saveAll();
     render();
@@ -2306,8 +2526,7 @@
   function undoRebalance() {
     const u = currentUser();
     if (!u || !u.prevSnapshot) return;
-    u.timeline = u.prevSnapshot.timeline;
-    u.tasks = u.prevSnapshot.tasks;
+    if (u.prevSnapshot.tasks) u.tasks = u.prevSnapshot.tasks;
     u.prevSnapshot = null;
     u.rebalanced = false;
     document.querySelectorAll('.rebalance-snack').forEach((n) => n.remove());
@@ -2536,7 +2755,112 @@
     }
     const openTaskEl = el.closest('[data-open-task]');
     if (openTaskEl) { openTaskModal(openTaskEl.dataset.openTask); return; }
-    if (el.closest('#openTaskModalBtn') || el.closest('#heroAddTaskBtn')) { openTaskModal(null); return; }
+
+    const addSlotEl = el.closest('[data-add-slot]');
+    if (addSlotEl) {
+      openTaskModal(null, {
+        time: addSlotEl.dataset.addSlot || '14:00',
+        duration: parseInt(addSlotEl.dataset.slotDur, 10) || 45,
+        bucket: 'today',
+      });
+      return;
+    }
+
+    if (el.closest('[data-open-new-task]') || el.closest('#heroAddTaskBtn')) {
+      openTaskModal(null, { bucket: u.route === 'tasks' ? 'backlog' : 'today' });
+      return;
+    }
+
+    if (el.closest('#openTaskModalBtn')) {
+      const raw = document.getElementById('quickAddInput')?.value || '';
+      const defBucket = u.route === 'tasks' ? 'backlog' : 'today';
+      const parsed = raw.trim() ? parseSmartTask(raw, defBucket) : null;
+      openTaskModal(null, {
+        title: parsed?.title || '',
+        category: parsed?.explicitCat ? parsed.category : (qaDraft.category || 'study'),
+        energy: parsed?.explicitEnergy ? parsed.energy : (qaDraft.energy || u.energy || 'medium'),
+        priority: Boolean(parsed?.explicitPrio || qaDraft.priority),
+        bucket: parsed?.explicitBucket ? parsed.bucket : (qaDraft.bucket || defBucket),
+        time: parsed?.explicitTime ? parsed.time : '15:00',
+        duration: parsed?.explicitDur ? parsed.duration : 30,
+      });
+      return;
+    }
+
+    const addTplEl = el.closest('[data-add-template]');
+    if (addTplEl) {
+      const isRu = prefs.lang === 'ru';
+      const key = addTplEl.dataset.addTemplate;
+      const presets = {
+        study: {
+          title: isRu ? 'Английский язык · практика' : 'Ағылшын тілі · практика',
+          category: 'study',
+          time: '18:30',
+          duration: 30,
+          energy: 'medium',
+          priority: true,
+        },
+        health: {
+          title: isRu ? 'Прогулка на свежем воздухе' : 'Таза ауада серуендеу',
+          category: 'health',
+          time: '12:30',
+          duration: 20,
+          energy: 'low',
+          priority: false,
+        },
+        focus: {
+          title: isRu ? 'Глубокая работа над проектом' : 'Жоба бойынша терең жұмыс',
+          category: 'growth',
+          time: '10:00',
+          duration: 45,
+          energy: 'high',
+          priority: true,
+        },
+      };
+      const p = presets[key] || presets.study;
+      u.tasks.unshift({
+        id: 't' + Date.now(),
+        ...p,
+        bucket: u.route === 'tasks' ? 'backlog' : 'today',
+        overdue: false,
+        done: false,
+        notes: '',
+      });
+      saveAll();
+      toast(L().ui.savedToast);
+      render();
+      return;
+    }
+
+    // Interactive Quick-Add Chips
+    const qaCatBtn = el.closest('[data-qa-cat]');
+    if (qaCatBtn) {
+      const val = qaCatBtn.dataset.qaCat;
+      qaDraft.category = qaDraft.category === val ? null : val;
+      updateQuickChipsPreview(document.getElementById('quickAddInput')?.value || '');
+      document.getElementById('quickAddInput')?.focus();
+      return;
+    }
+    const qaEnBtn = el.closest('[data-qa-energy]');
+    if (qaEnBtn) {
+      const val = qaEnBtn.dataset.qaEnergy;
+      qaDraft.energy = qaDraft.energy === val ? null : val;
+      updateQuickChipsPreview(document.getElementById('quickAddInput')?.value || '');
+      document.getElementById('quickAddInput')?.focus();
+      return;
+    }
+    if (el.closest('[data-qa-prio]')) {
+      qaDraft.priority = !qaDraft.priority;
+      updateQuickChipsPreview(document.getElementById('quickAddInput')?.value || '');
+      document.getElementById('quickAddInput')?.focus();
+      return;
+    }
+    if (el.closest('[data-qa-tomorrow]')) {
+      qaDraft.bucket = qaDraft.bucket === 'tomorrow' ? null : 'tomorrow';
+      updateQuickChipsPreview(document.getElementById('quickAddInput')?.value || '');
+      document.getElementById('quickAddInput')?.focus();
+      return;
+    }
 
     const delTaskBtn = el.closest('[data-confirm-del-task]');
     if (delTaskBtn) {
@@ -2924,16 +3248,17 @@
       u.tasks.unshift({
         id: 't' + Date.now(),
         title: parsed.title,
-        category: parsed.category,
+        category: parsed.explicitCat ? parsed.category : (qaDraft.category || 'study'),
         time: parsed.time,
         duration: parsed.duration,
-        energy: parsed.energy,
-        priority: parsed.priority,
-        bucket: parsed.bucket,
+        energy: parsed.explicitEnergy ? parsed.energy : (qaDraft.energy || u.energy || 'medium'),
+        priority: Boolean(parsed.explicitPrio || qaDraft.priority),
+        bucket: parsed.explicitBucket ? parsed.bucket : (qaDraft.bucket || defaultBucket),
         overdue: false,
         done: false,
         notes: '',
       });
+      qaDraft = { category: null, energy: null, priority: false, bucket: null };
       saveAll();
       toast(dict.ui.savedToast);
       render();
@@ -2974,10 +3299,14 @@
       }
       if (existingId) {
         const t = u.tasks.find((x) => x.id === existingId);
-        if (t) Object.assign(t, payload);
+        if (t) {
+          if (t.time !== payload.time) delete t.aiMovedFrom;
+          Object.assign(t, payload);
+        }
       } else {
         u.tasks.unshift({ id: 't' + Date.now(), overdue: false, done: false, ...payload });
       }
+      qaDraft = { category: null, energy: null, priority: false, bucket: null };
       saveAll(); closeOverlays(); toast(dict.ui.savedToast); render();
       return;
     }
